@@ -6,7 +6,7 @@ Unofficial [freeCodeCamp Code Radio](https://coderadio.freecodecamp.org/) player
 
 | | |
 |--|--|
-| Version | 0.5.2 |
+| Version | 0.6.0 |
 | Platforms | Windows / macOS (primary), Linux best-effort |
 | Stack | Python 3.11+, PySide6, mpv (JSON IPC) |
 
@@ -71,11 +71,15 @@ taskkill /IM pythonw.exe /F
 | Input | Action |
 |-------|--------|
 | Tray left click | Play / Pause |
-| Tray right click | Non-modal popup (track, volume, bitrate, quit) |
+| Tray right click | Non-modal popup (track, volume, bitrate, quit). On Wayland, choose **Open Code Radio** if the tray shows a menu. |
+
+On GNOME Wayland, clicking the tray icon opens a menu with **Open Code Radio** and
+**Play / Pause**. The click action is not configurable there.
 
 The popup shows album artwork and the current listener count when available. Its Settings page
 controls login startup, startup playback, GitHub release notifications, artwork/listener
-visibility, and whether tray/menu-bar left click toggles playback or opens/closes the popup.
+visibility, and (where supported) the tray/menu-bar left-click action. **×** hides the window;
+**Quit** exits the app.
 
 By default, playback starts after the first successful metadata fetch. Only one instance is allowed.
 
@@ -87,8 +91,8 @@ Settings: OS config dir → `coderadio-on-tray/config.json`
 Hard requirement from the design docs: end users run a bundled folder/app **without** installing Python or mpv.
 
 Pushing a version tag (`v*`, matching `__version__`) runs [.github/workflows/release.yml](.github/workflows/release.yml):
-macOS DMG + Windows setup.exe are built on GitHub Actions and attached to the GitHub Release
-(with `SHA256SUMS-v*.txt`). Linux stays best-effort from source.
+Windows x64 installers, Apple Silicon DMGs, and Linux x86_64/ARM64 archives are built on
+GitHub Actions and attached to the GitHub Release with `SHA256SUMS-v*.txt`.
 
 ### Windows
 
@@ -128,7 +132,7 @@ Edge/Chrome download warnings are expected for a new/unsigned publisher.
 2. Verify integrity against the release `SHA256SUMS-*.txt` (or the hash listed in release notes):
 
 ```powershell
-Get-FileHash .\CodeRadioTray-0.5.2-win64-setup.exe -Algorithm SHA256
+Get-FileHash .\CodeRadioTray-0.6.0-win64-setup.exe -Algorithm SHA256
 ```
 
 3. When SmartScreen shows **Windows protected your PC**:
@@ -146,7 +150,7 @@ chmod +x scripts/build_macos.sh
 ./scripts/build_macos.sh
 ```
 
-Output under `dist/` (`.app` / DMG). Dock icon is suppressed (`LSUIElement` + runtime Accessory policy); Finder still shows the generated freeCodeCamp `.icns` when built with `iconutil`.
+Release DMGs target Apple Silicon and macOS 15 or newer. Build output is under `dist/` (`.app` / DMG). The app runs in the menu bar without a Dock icon.
 
 #### macOS Gatekeeper / quarantine
 
@@ -158,7 +162,7 @@ Builds are **not signed or notarized**. First open after download from the web o
 2. Verify SHA256:
 
 ```bash
-shasum -a 256 CodeRadioTray-0.5.2-macos.dmg
+shasum -a 256 CodeRadioTray-0.6.0-macos.dmg
 ```
 
 3. **Preferred UI path:** in Finder, **Control-click** (right-click) the app → **Open** → confirm **Open** in the dialog. Do this once; later launches are remembered for that user.
@@ -176,9 +180,10 @@ xattr -dr com.apple.quarantine "/Applications/Code Radio Tray.app"
 
 ### Linux (best-effort)
 
-No packaged Linux binary in v0.5.x. Primary QA remains Windows + macOS. For source install,
-DE caveats, and a concrete **Ubuntu smoke checklist**, see
-[`docs/linux-best-effort.md`](docs/linux-best-effort.md).
+Download the archive for your architecture (`linux-x86_64` or `linux-arm64`) on Ubuntu 24.04
+or newer, extract it, and run `./CodeRadioTray/CodeRadioTray`. Python and mpv are included.
+A desktop with a StatusNotifier tray host is required. See [Linux support](docs/linux-best-effort.md)
+for desktop caveats, source installs, and build dependencies.
 
 ### Smoke checklist (clean PC / Mac)
 

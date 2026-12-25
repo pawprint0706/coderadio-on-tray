@@ -4,8 +4,9 @@ import sys
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, Qt
-from PySide6.QtGui import QColor, QImage, QKeyEvent
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QPalette
+from PySide6.QtWidgets import QComboBox, QLabel, QStyle, QStyleOptionButton
 
 from coderadio_tray.config import AppConfig
 from coderadio_tray.ui.popup import TrayPopup
@@ -18,6 +19,31 @@ def _png_bytes() -> bytes:
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     assert image.save(buffer, "PNG")
     return bytes(buffer.data())
+
+
+@pytest.fixture
+def gnome_appearance(monkeypatch, qapp):
+    class Appearance(QObject):
+        changed = Signal()
+        scheme = Qt.ColorScheme.Dark
+
+    appearance = Appearance()
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+    monkeypatch.setattr(QGuiApplication, "platformName", lambda: "wayland")
+    monkeypatch.setattr("coderadio_tray.ui.popup.GnomeAppearance", lambda _parent: appearance)
+    return appearance
+
+
+def test_gnome_popup_applies_appearance_to_window_and_controls(qapp, gnome_appearance):
+    popup = TrayPopup()
+    assert popup.palette().color(QPalette.ColorRole.Window).lightness() < 128
+    assert popup._bitrate.palette().color(QPalette.ColorRole.Text).lightness() > 128
+
+    gnome_appearance.scheme = Qt.ColorScheme.Light
+    gnome_appearance.changed.emit()
+
+    assert popup.palette().color(QPalette.ColorRole.Window).lightness() > 128
+    assert popup._bitrate.palette().color(QPalette.ColorRole.Text).lightness() < 128
 
 
 def test_popup_light_theme_sheet(qapp):
@@ -39,6 +65,33 @@ def test_popup_dark_theme_sheet(qapp):
     assert "#f0f0f0" in sheet  # light text
     assert "border-radius: 12px" in sheet
     assert "#5a5a5a" in sheet  # stronger outer border
+
+
+def test_dark_checkbox_keeps_dark_fill_and_shows_a_checkmark(qapp):
+    popup = TrayPopup()
+    popup._apply_theme(Qt.ColorScheme.Dark)
+    popup.show_settings_page()
+    checkbox = popup._show_album_art
+
+    for checked in (False, True):
+        checkbox.setChecked(checked)
+        option = QStyleOptionButton()
+        checkbox.initStyleOption(option)
+        bounds = checkbox.style().subElementRect(
+            QStyle.SubElement.SE_CheckBoxIndicator, option, checkbox
+        )
+        image = checkbox.grab(bounds).toImage()
+        assert not image.isNull()
+        # Sample the fill and mark, not the backdrop outside the rounded frame.
+        inset = image.width() // 5
+        pixels = image.rect().adjusted(inset, inset, -inset, -inset)
+        bright = sum(
+            image.pixelColor(x, y).lightness() > 190
+            for y in range(pixels.top(), pixels.bottom() + 1)
+            for x in range(pixels.left(), pixels.right() + 1)
+        )
+        assert bool(bright) == checked
+        assert bright < pixels.width() * pixels.height() / 3
 
 
 def test_popup_uses_rounded_panel_shell(qapp):
@@ -109,7 +162,8 @@ def test_popup_switches_between_playback_and_settings_pages(qapp):
     assert popup._pages.currentWidget() is popup._playback_page
 
 
-def test_popup_settings_use_equal_side_margins_and_put_updates_below_tray_action(qapp):
+def test_popup_settings_use_equal_side_margins_and_put_updates_below_tray_action(monkeypatch, qapp):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
     popup = TrayPopup()
     layout = popup._settings_page.layout()
     margins = layout.contentsMargins()
@@ -118,7 +172,8 @@ def test_popup_settings_use_equal_side_margins_and_put_updates_below_tray_action
     assert layout.indexOf(popup._notify_updates) == layout.indexOf(popup._tray_click_action) + 1
 
 
-def test_popup_settings_round_trip_without_initial_signal(qapp):
+def test_popup_settings_round_trip_without_initial_signal(monkeypatch, qapp):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
     popup = TrayPopup()
     emitted: list[dict] = []
     popup.settings_changed.connect(emitted.append)
@@ -141,6 +196,42 @@ def test_popup_settings_round_trip_without_initial_signal(qapp):
     popup._show_album_art.setChecked(True)
     assert emitted[-1]["show_album_art"] is True
     assert emitted[-1]["tray_click_action"] == "popup"
+
+
+def test_gnome_settings_do_not_offer_or_change_tray_click_action(qapp, gnome_appearance):
+    popup = TrayPopup()
+    emitted: list[dict] = []
+    popup.settings_changed.connect(emitted.append)
+
+    popup.set_settings(AppConfig(tray_click_action="popup"))
+    assert not popup._settings_page.findChildren(QComboBox)
+    assert all(
+        label.text() != "Tray / menu-bar left click"
+        for label in popup._settings_page.findChildren(QLabel)
+    )
+
+    popup._show_album_art.setChecked(False)
+    assert emitted[-1]["show_album_art"] is False
+    assert "tray_click_action" not in emitted[-1]
+
+
+@pytest.mark.parametrize("settings_page", [False, True])
+def test_close_hides_window_without_quitting(qapp, settings_page):
+    popup = TrayPopup()
+    quit_requests: list[bool] = []
+    popup.quit_clicked.connect(lambda: quit_requests.append(True))
+    if settings_page:
+        popup.show_settings_page()
+
+    popup.popup_at(QPoint(200, 200))
+    try:
+        assert popup._close_btn.isVisible()
+        popup._close_btn.click()
+        assert not popup.isVisible()
+        assert not popup.consume_auto_close_tail()
+        assert quit_requests == []
+    finally:
+        popup.hide()
 
 
 def test_popup_escape_hides(qapp):
@@ -183,15 +274,22 @@ def test_popup_stale_auto_close_tail_is_not_consumed(qapp):
         popup.hide()
 
 
-def test_popup_window_type_matches_platform(qapp):
+def test_wayland_popup_dismisses_on_focus_loss_unless_dropdown_is_open(monkeypatch, qapp):
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
+    monkeypatch.setattr(QGuiApplication, "platformName", lambda: "wayland")
     popup = TrayPopup()
-    flags = int(popup.windowFlags())
-    if sys.platform == "darwin":
-        # Qt.Tool includes the Popup bit in its enum value; assert Tool specifically.
-        assert flags & int(Qt.WindowType.Tool) == int(Qt.WindowType.Tool)
-    else:
-        assert flags & int(Qt.WindowType.Popup) == int(Qt.WindowType.Popup)
-        assert flags & int(Qt.WindowType.Tool) != int(Qt.WindowType.Tool)
+    popup.popup_at(QPoint(200, 200))
+    try:
+        popup._bitrate.showPopup()
+        assert qapp.activePopupWidget() is not None
+        qapp.sendEvent(popup, QEvent(QEvent.Type.WindowDeactivate))
+        assert popup.isVisible()
+
+        popup._bitrate.hidePopup()
+        qapp.sendEvent(popup, QEvent(QEvent.Type.WindowDeactivate))
+        assert not popup.isVisible()
+    finally:
+        popup.hide()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS-specific activation")

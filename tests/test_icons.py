@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtGui import QColor
+import pytest
+from PySide6.QtGui import QColor, QImage, QPainter
 
 from coderadio_tray.ui import icons
 from coderadio_tray.ui.icons import (
@@ -43,6 +44,29 @@ def test_tray_icon_has_standard_sizes(monkeypatch, qapp):
         assert all(size.width() == size.height() for size in sizes)
     else:
         assert all(size.width() > size.height() for size in sizes)
+
+
+@pytest.mark.parametrize(("playing", "error"), [(False, False), (True, False), (False, True)])
+def test_linux_tray_icon_is_visible_on_light_and_dark_panels(monkeypatch, qapp, playing, error):
+    monkeypatch.setattr(icons.sys, "platform", "linux")
+    pixmap = make_tray_icon(playing=playing, error=error).pixmap(24, 16)
+
+    for background in (QColor("#171717"), QColor("#f6f6f6")):
+        panel = QImage(pixmap.size(), QImage.Format.Format_RGB32)
+        panel.fill(background)
+        with QPainter(panel) as painter:
+            painter.drawPixmap(0, 0, pixmap)
+
+        third = panel.width() // 3
+        regions = [range(third), range(2 * third, panel.width())]
+        if playing or error:
+            regions.append(range(third, 2 * third))
+        for columns in regions:
+            assert any(
+                abs(panel.pixelColor(x, y).lightness() - background.lightness()) >= 128
+                for x in columns
+                for y in range(panel.height())
+            )
 
 
 def test_windows_tray_icon_is_square_and_taller_fill(monkeypatch, qapp):

@@ -1,12 +1,12 @@
 {
   "windows": {
-    "version": "20260610-git-304426c",
-    "archive": "mpv-x86_64-20260610-git-304426c.7z",
-    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260610/mpv-x86_64-20260610-git-304426c.7z",
-    "sha256": "facac536baa73c7b925771af5e39a3c9cb16b8d75b59a6e9800de89799dffca7"
+    "version": "20261210-git-afd386480c",
+    "archive": "mpv-x86_64-20261210-git-afd386480c.7z",
+    "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z",
+    "sha256": "f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a"
   },
   "macos": {
     "homebrew_formula": "mpv",
-    "formula_version": "0.41.0_8"
+    "formula_version": "0.42.0_1"
   }
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtGui import QIcon
+import pytest
+from PySide6.QtGui import QGuiApplication, QIcon
 
 import coderadio_tray.ui.tray as tray_module
 from coderadio_tray.ui.tray import TrayController
@@ -93,7 +94,7 @@ def test_left_click_toggles_popup_open_and_closed(monkeypatch, qapp):
 
 
 def test_left_click_does_not_reopen_popup_auto_closed_by_same_click(monkeypatch, qapp):
-    """Regression: on Windows/Linux a Qt.Popup auto-closes on the tray click's
+    """Regression: on Windows/X11 a Qt.Popup auto-closes on the tray click's
     press, then the same click's release emits activated(Trigger). The tail
     activation must not reopen the popup or the toggle never closes."""
     monkeypatch.setattr(tray_module, "make_tray_icon", lambda **_kwargs: QIcon())
@@ -112,6 +113,45 @@ def test_left_click_does_not_reopen_popup_auto_closed_by_same_click(monkeypatch,
     assert not popup.isVisible()
     assert popup.hidden_count == 0
     assert popup.consume_tails == 2
+
+
+@pytest.mark.parametrize(
+    ("backend", "desktop", "labels"),
+    [
+        ("wayland", "ubuntu:GNOME", ["Open Code Radio", "Play / Pause"]),
+        ("wayland", "KDE", ["Open Code Radio"]),
+        ("xcb", "ubuntu:GNOME", []),
+    ],
+)
+def test_tray_menu_actions_match_the_desktop(monkeypatch, qapp, backend, desktop, labels):
+    monkeypatch.setattr(QGuiApplication, "platformName", lambda: backend)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+    popup = _PopupStub()
+    controller = TrayController(popup)
+    playback: list[bool] = []
+    controller.on_left_click(lambda: playback.append(True))
+
+    menu = controller.tray.contextMenu()
+    if not labels:
+        assert menu is None
+        return
+    assert menu is not None
+    actions = menu.actions()
+    assert [action.text() for action in actions] == labels
+
+    actions[0].trigger()
+    assert popup.isVisible()
+    assert playback == []
+
+    if len(actions) == 2:
+        actions[1].trigger()
+        assert playback == [True]
+
+        popup.hide()
+        controller.set_left_click_action("toggle")
+        controller.tray.activated.emit(controller.tray.ActivationReason.Trigger)
+        assert popup.isVisible()
+        assert playback == [True]
 
 
 def test_notification_click_runs_handler(monkeypatch, qapp):

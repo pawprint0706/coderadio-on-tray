@@ -14,15 +14,26 @@ behavior varies by desktop environment (DE) and is not part of the release QA ma
 | Single instance | `QLockFile` under the config dir |
 | Dev run | `python -m pip install -e .` then `python -m coderadio_tray --console` |
 
-There is **no** Linux AppImage / packaging script in v0.3.x. Users are expected to
-install Python 3.11+, system `mpv`, and run from a venv (or wait for a future package).
+## Release downloads
+
+Release archives (`*-linux-x86_64.tar.gz` and `*-linux-arm64.tar.gz`) target Ubuntu 24.04
+or newer. Download the matching archive, check it against the release's `SHA256SUMS` file,
+then extract it and run `./CodeRadioTray/CodeRadioTray`. Keep the entire extracted directory:
+it contains the Python runtime, Qt, and mpv. No separate Python or mpv installation is required.
+
+For a local build on Ubuntu 24.04, install `python3`, `python3-venv`, `mpv`, `libegl1`,
+`libgl1`, and `libgtk-3-0t64`, then run `bash scripts/build_linux.sh`. The archive is written to `dist/`.
 
 ## Known DE caveats
 
 - **GNOME**: tray icons often need an extension (e.g. AppIndicator / legacy tray).
 - **KDE Plasma / XFCE / Cinnamon**: usually fine for `QSystemTrayIcon` + popup.
 - Left/right click semantics can differ under some indicator backends.
-- Wayland vs X11 may affect popup positioning relative to the tray.
+- The Linux tray icon uses a light mark with a dark outline so it remains visible
+  even when the panel and application use different color schemes.
+- On Wayland, the compositor positions the popup; it may open away from the tray icon.
+  On GNOME Wayland, the tray menu offers **Open Code Radio** and **Play / Pause**.
+  The popup follows GNOME's system light/dark preference.
 
 See also `docs/considerations.md` §3.1.
 

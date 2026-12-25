@@ -5,8 +5,9 @@ import sys
 
 from PySide6.QtCore import QObject, QPoint, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
-from PySide6.QtWidgets import QSystemTrayIcon
+from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from coderadio_tray.platform_linux import is_gnome_desktop
 from coderadio_tray.ui.icons import _win_taskbar_is_light, make_tray_icon
 from coderadio_tray.ui.popup import TrayPopup
 
@@ -17,13 +18,23 @@ class TrayController(QObject):
     def __init__(self, popup: TrayPopup, *, first_run: bool = False, on_hint_shown=None) -> None:
         super().__init__()
         self.popup = popup
+        wayland = QGuiApplication.platformName().startswith("wayland")
+        self._gnome_wayland = wayland and is_gnome_desktop()
+        self._left_click_handler = lambda: None
+        self._left_click_action = "popup" if self._gnome_wayland else "toggle"
         self.tray = QSystemTrayIcon(make_tray_icon(playing=False), self)
         self.tray.setToolTip("Code Radio")
+        if wayland:
+            # AppIndicator hosts can show the exported menu without forwarding
+            # a click to Qt. On GNOME it is also the primary-click menu.
+            self._menu = QMenu()
+            self._menu.addAction("Open Code Radio", self._show_popup)
+            if self._gnome_wayland:
+                self._menu.addAction("Play / Pause", self._toggle_playback)
+            self.tray.setContextMenu(self._menu)
         self.tray.activated.connect(self._on_activated)
         self.tray.messageClicked.connect(self._on_message_clicked)
-        self._left_click_handler = lambda: None
         self._message_click_handler = None
-        self._left_click_action = "toggle"
         self._hint_shown = not first_run
         self._on_hint_shown = on_hint_shown
         self._playing = False
@@ -33,19 +44,12 @@ class TrayController(QObject):
         self._error_blink_timer.setInterval(1000)
         self._error_blink_timer.timeout.connect(self._toggle_error_blink)
 
-        if sys.platform == "darwin":
-            pass
-        elif sys.platform == "win32":
+        if sys.platform == "win32":
             self._win_taskbar_light = _win_taskbar_is_light()
             self._win_theme_timer = QTimer(self)
             self._win_theme_timer.setInterval(2000)
             self._win_theme_timer.timeout.connect(self._check_win_taskbar_theme)
             self._win_theme_timer.start()
-        else:
-            QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_theme_changed)
-
-    def _on_theme_changed(self, _scheme: object = None) -> None:
-        self._refresh_icon()
 
     def _check_win_taskbar_theme(self) -> None:
         current = _win_taskbar_is_light()
@@ -112,7 +116,8 @@ class TrayController(QObject):
         self.tray.setToolTip(text)
 
     def set_left_click_action(self, action: str) -> None:
-        self._left_click_action = action if action in {"toggle", "popup"} else "toggle"
+        if not self._gnome_wayland:
+            self._left_click_action = action if action in {"toggle", "popup"} else "toggle"
 
     def show_message(self, title: str, message: str, on_click=None) -> None:
         self._message_click_handler = on_click
@@ -138,17 +143,23 @@ class TrayController(QObject):
             return QPoint(geo.center().x(), geo.y() + geo.height())
         return QCursor.pos()
 
+    def _show_popup(self) -> None:
+        self.popup.popup_at(self._popup_anchor())
+
+    def _toggle_playback(self) -> None:
+        self._left_click_handler()
+
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Context:
-            self.popup.popup_at(self._popup_anchor())
+            self._show_popup()
         elif reason == QSystemTrayIcon.ActivationReason.Trigger:
             if self._left_click_action == "popup":
                 if self.popup.isVisible():
                     self.popup.hide_for_toggle()
                 elif not self.popup.consume_auto_close_tail():
-                    self.popup.popup_at(self._popup_anchor())
+                    self._show_popup()
             else:
-                self._left_click_handler()
+                self._toggle_playback()
 
     def on_left_click(self, handler) -> None:
         self._left_click_handler = handler

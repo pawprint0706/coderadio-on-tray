@@ -1,6 +1,6 @@
 """Tray and application icons based on the supplied freeCodeCamp mark.
 
-Tray icons stay monochrome/template for the menu bar. The app icon is a
+Tray icons stay monochrome. The app icon is a
 freeCodeCamp-navy (#0a0a23) high-gloss rounded tile with the white brackets
 + campfire mark (no outline stroke).
 """
@@ -14,7 +14,6 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
-    QGuiApplication,
     QIcon,
     QImage,
     QLinearGradient,
@@ -71,20 +70,11 @@ def _win_taskbar_is_light() -> bool | None:
         return None
 
 
-def _linux_is_light() -> bool:
-    scheme = QGuiApplication.styleHints().colorScheme()
-    return scheme == Qt.ColorScheme.Light
-
-
 def _platform_ink() -> tuple[QColor, bool]:
     if sys.platform == "darwin":
         return QColor(0, 0, 0), True
-    if sys.platform == "win32":
-        light = _win_taskbar_is_light()
-    else:
-        light = _linux_is_light()
-    ink = QColor("#1a1a1a") if light else QColor("#f5f5f5")
-    return ink, False
+    light_taskbar = sys.platform == "win32" and _win_taskbar_is_light()
+    return QColor("#1a1a1a" if light_taskbar else "#f5f5f5"), False
 
 
 def _logo_image(*, brackets_only: bool, ink: QColor | None) -> QImage:
@@ -316,21 +306,38 @@ def _render_app_pixmap(size: int) -> QPixmap:
     return canvas
 
 
+def _outlined_tray_pixmap(glyph: QPixmap, border: int) -> QPixmap:
+    canvas = QPixmap(glyph.width() + 2 * border, glyph.height() + 2 * border)
+    canvas.fill(Qt.GlobalColor.transparent)
+    with QPainter(canvas) as painter:
+        for y in (0, border, 2 * border):
+            for x in (0, border, 2 * border):
+                painter.drawPixmap(x, y, glyph)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(canvas.rect(), Qt.GlobalColor.black)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        painter.drawPixmap(border, border, glyph)
+    return canvas
+
+
 def make_tray_icon(
     *, playing: bool = False, error: bool = False, error_visible: bool = True
 ) -> QIcon:
     ink, is_mask = _platform_ink()
+    # Linux panels can have a different theme from the Qt app and do not
+    # necessarily recolor tray pixmaps. Keep the glyph legible on either.
+    outline = sys.platform not in {"darwin", "win32"}
     icon = QIcon()
     for size in TRAY_ICON_SIZES:
-        icon.addPixmap(
-            _render_tray_pixmap(
-                size,
-                playing=playing,
-                error=error,
-                ink=ink,
-                error_visible=error_visible,
-            )
+        border = max(1, round(size / 16)) if outline else 0
+        glyph = _render_tray_pixmap(
+            size - 2 * border,
+            playing=playing,
+            error=error,
+            ink=ink,
+            error_visible=error_visible,
         )
+        icon.addPixmap(_outlined_tray_pixmap(glyph, border) if border else glyph)
     if is_mask:
         icon.setIsMask(True)
     return icon

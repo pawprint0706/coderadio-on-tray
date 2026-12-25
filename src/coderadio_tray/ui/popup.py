@@ -4,7 +4,7 @@ import sys
 import time
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QMouseEvent, QPixmap
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QMouseEvent, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -16,20 +16,20 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from coderadio_tray import platform_mac
 from coderadio_tray.config import AppConfig
+from coderadio_tray.platform_linux import GnomeAppearance, is_gnome_desktop
+from coderadio_tray.ui.icons import resources_icons_dir
 
-# Non-macOS Qt.Popup windows need to swallow the tray interaction briefly.
+# Qt.Popup windows on Windows/X11 need to swallow the tray interaction briefly.
 OUTSIDE_CLICK_GUARD_MS = 300
-# On Windows/Linux the popup grabs the mouse, so a tray click's press auto-
-# closes it (Qt.Popup) and the same click's release then reaches the tray and
-# emits activated(Trigger). If that tail activation reopened the popup, the
-# toggle could never close it. Treat activations inside this window after an
-# outside-click hide as the tail of that same click instead of a new open.
+# An outside click can hide the popup before the tray receives activated(Trigger)
+# for the same click. Ignore that tail activation instead of reopening the popup.
 AUTO_CLOSE_TAIL_MS = 500
 PANEL_RADIUS = 12
 SHADOW_MARGIN = 10
@@ -37,7 +37,7 @@ POPUP_WIDTH = 300
 
 
 class TrayPopup(QWidget):
-    """Non-modal popup anchored near the tray / cursor."""
+    """Non-modal tray controls, positioned by the compositor on Wayland."""
 
     play_pause_clicked = Signal()
     volume_changed = Signal(int)
@@ -49,11 +49,18 @@ class TrayPopup(QWidget):
     _outside_clicked = Signal()
 
     def __init__(self) -> None:
-        window_type = Qt.WindowType.Tool if sys.platform == "darwin" else Qt.WindowType.Popup
+        wayland = QGuiApplication.platformName().startswith("wayland")
+        gnome_wayland = wayland and is_gnome_desktop()
+        # A Wayland popup needs a parent surface and an input serial. A tray
+        # activation arrives over D-Bus and provides neither.
+        window_type = (
+            Qt.WindowType.Tool if wayland or sys.platform == "darwin" else Qt.WindowType.Popup
+        )
         super().__init__(
             None,
             window_type | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
         )
+        self._wayland = wayland
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedWidth(POPUP_WIDTH + 2 * SHADOW_MARGIN)
@@ -163,11 +170,7 @@ class TrayPopup(QWidget):
         ):
             checkbox.toggled.connect(self._emit_settings)
 
-        self._tray_click_action = QComboBox()
-        self._tray_click_action.addItem("Play / Pause", "toggle")
-        self._tray_click_action.addItem("Open / close popup", "popup")
-        self._tray_click_action.currentIndexChanged.connect(self._emit_settings)
-
+        self._tray_click_action: QComboBox | None = None
         self._settings_status = QLabel("")
         self._settings_status.setObjectName("settings_status")
         self._settings_status.setWordWrap(True)
@@ -183,30 +186,25 @@ class TrayPopup(QWidget):
         settings_root.setSpacing(8)
         settings_title = QLabel("Settings")
         settings_title.setObjectName("settings_title")
-        tray_click_label = QLabel("Tray / menu-bar left click")
-        for widget in (
+        settings_widgets = [
             settings_title,
             self._auto_start_login,
             self._auto_play,
             self._show_album_art,
             self._show_listener_count,
-            tray_click_label,
-            self._tray_click_action,
-            self._notify_updates,
-            self._settings_status,
-            self._back_btn,
-        ):
+        ]
+        if not gnome_wayland:
+            self._tray_click_action = action = QComboBox()
+            action.addItem("Play / Pause", "toggle")
+            action.addItem("Open / close popup", "popup")
+            action.currentIndexChanged.connect(self._emit_settings)
+            settings_widgets.extend((QLabel("Tray / menu-bar left click"), action))
+        settings_widgets.extend((self._notify_updates, self._settings_status))
+        for widget in settings_widgets:
             widget.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
-        settings_root.addWidget(settings_title)
-        settings_root.addWidget(self._auto_start_login)
-        settings_root.addWidget(self._auto_play)
-        settings_root.addWidget(self._show_album_art)
-        settings_root.addWidget(self._show_listener_count)
-        settings_root.addWidget(tray_click_label)
-        settings_root.addWidget(self._tray_click_action)
-        settings_root.addWidget(self._notify_updates)
-        settings_root.addWidget(self._settings_status)
+            settings_root.addWidget(widget)
         settings_root.addStretch(1)
+        self._back_btn.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         settings_root.addWidget(self._back_btn)
 
         self._pages = QStackedWidget()
@@ -216,15 +214,28 @@ class TrayPopup(QWidget):
         root = QVBoxLayout(self._panel)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(0)
+        self._close_btn = QToolButton()
+        self._close_btn.setObjectName("close_button")
+        self._close_btn.setText("×")
+        self._close_btn.setAccessibleName("Close window")
+        self._close_btn.setToolTip("Close window")
+        self._close_btn.clicked.connect(self.hide_for_toggle)
+        root.addWidget(self._close_btn, alignment=Qt.AlignmentFlag.AlignRight)
         root.addWidget(self._pages)
 
         self._volume.valueChanged.connect(lambda v: self._vol_label.setText(f"{v}%"))
 
-        self._apply_theme()
-        QGuiApplication.styleHints().colorSchemeChanged.connect(self._apply_theme)
+        self._appearance = GnomeAppearance(self) if gnome_wayland else None
+        if self._appearance is not None:
+            self._appearance.changed.connect(self._refresh_theme)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._refresh_theme)
+        self._refresh_theme()
         QTimer.singleShot(0, self._resize_current_page)
 
-    def _apply_theme(self, scheme: object = None) -> None:
+    def _refresh_theme(self) -> None:
+        self._apply_theme(self._appearance.scheme if self._appearance else None)
+
+    def _apply_theme(self, scheme: Qt.ColorScheme | None = None) -> None:
         if scheme is None:
             scheme = QGuiApplication.styleHints().colorScheme()
         dark = scheme == Qt.ColorScheme.Dark
@@ -238,6 +249,7 @@ class TrayPopup(QWidget):
             btn_bg, btn_hover = "#f6f8fa", "#e9ecef"
             status_color = "#57606a"
             groove, handle = "#d0d7de", "#1f2328"
+
         sheet = f"""
         #panel {{
             background: {bg};
@@ -266,6 +278,20 @@ class TrayPopup(QWidget):
             padding: 6px 10px;
         }}
         QPushButton:hover {{ background: {btn_hover}; }}
+        QToolButton#close_button {{
+            background: transparent;
+            color: {fg};
+            font-size: 16px;
+            font-weight: 600;
+            min-width: 22px;
+            min-height: 18px;
+            border: 1px solid transparent;
+            border-radius: 4px;
+        }}
+        QToolButton#close_button:hover, QToolButton#close_button:focus {{
+            background: {btn_hover};
+            border-color: {border};
+        }}
         QComboBox {{
             background: {btn_bg};
             color: {fg};
@@ -285,7 +311,35 @@ class TrayPopup(QWidget):
             border-radius: 6px;
         }}
         """
+        if dark:
+            # Native checkbox artwork can stay light even when the popup is dark.
+            checkmark = (resources_icons_dir() / "checkbox-check.svg").as_posix()
+            sheet += f"""
+            QCheckBox::indicator {{
+                width: 12px;
+                height: 12px;
+                background: {btn_bg};
+                border: 1px solid #808080;
+                border-radius: 3px;
+            }}
+            QCheckBox::indicator:hover {{ border-color: #b0b0b0; }}
+            QCheckBox::indicator:checked {{
+                background: {btn_hover};
+                image: url("{checkmark}");
+            }}
+            """
         self.setStyleSheet(sheet)
+        if self._appearance is not None:
+            # Re-polishing the stylesheet can restore the previous palette.
+            # Apply GNOME's colors afterward for any native control painting.
+            palette = self.palette()
+            palette.setColor(QPalette.ColorRole.Window, QColor(bg))
+            palette.setColor(QPalette.ColorRole.WindowText, QColor(fg))
+            palette.setColor(QPalette.ColorRole.Base, QColor(btn_bg))
+            palette.setColor(QPalette.ColorRole.Text, QColor(fg))
+            palette.setColor(QPalette.ColorRole.Button, QColor(btn_bg))
+            palette.setColor(QPalette.ColorRole.ButtonText, QColor(fg))
+            self.setPalette(palette)
 
     def _on_bitrate(self, _index: int) -> None:
         self.bitrate_changed.emit(str(self._bitrate.currentData()))
@@ -351,25 +405,25 @@ class TrayPopup(QWidget):
             self._notify_updates.setChecked(settings.notify_updates)
             self._show_album_art.setChecked(settings.show_album_art)
             self._show_listener_count.setChecked(settings.show_listener_count)
-            action = settings.tray_click_action
-            index = self._tray_click_action.findData(action)
-            self._tray_click_action.setCurrentIndex(max(0, index))
+            if self._tray_click_action is not None:
+                index = self._tray_click_action.findData(settings.tray_click_action)
+                self._tray_click_action.setCurrentIndex(max(0, index))
         finally:
             self._loading_settings = False
 
     def _emit_settings(self, _value: object = None) -> None:
         if self._loading_settings:
             return
-        self.settings_changed.emit(
-            {
-                "auto_start_login": self._auto_start_login.isChecked(),
-                "auto_play": self._auto_play.isChecked(),
-                "notify_updates": self._notify_updates.isChecked(),
-                "show_album_art": self._show_album_art.isChecked(),
-                "show_listener_count": self._show_listener_count.isChecked(),
-                "tray_click_action": str(self._tray_click_action.currentData()),
-            }
-        )
+        settings: dict[str, bool | str] = {
+            "auto_start_login": self._auto_start_login.isChecked(),
+            "auto_play": self._auto_play.isChecked(),
+            "notify_updates": self._notify_updates.isChecked(),
+            "show_album_art": self._show_album_art.isChecked(),
+            "show_listener_count": self._show_listener_count.isChecked(),
+        }
+        if self._tray_click_action is not None:
+            settings["tray_click_action"] = str(self._tray_click_action.currentData())
+        self.settings_changed.emit(settings)
 
     def set_settings_status(self, text: str) -> None:
         self._settings_status.setText(text)
@@ -404,8 +458,13 @@ class TrayPopup(QWidget):
         self._resize_current_page()
 
     def popup_at(self, global_pos) -> None:
-        self._last_anchor = global_pos
+        self._last_anchor = None if self._wayland else global_pos
         self._resize_current_page()
+        if self._wayland:
+            self.show()
+            self.activateWindow()
+            return
+
         self._move_to_anchor(global_pos)
         self._arm_outside_click_guard()
         if sys.platform == "darwin":
@@ -440,11 +499,7 @@ class TrayPopup(QWidget):
             self.move(x, y)
 
     def hide_for_toggle(self) -> None:
-        """Hide because the tray left-click toggle asked us to.
-
-        Marks the hide as programmatic so the same click's activation is not
-        mistaken for the tail of an outside-click auto-close.
-        """
+        """Hide explicitly, rather than as a side effect of an outside click."""
         self._programmatic_hide = True
         self.hide()
 
@@ -452,7 +507,7 @@ class TrayPopup(QWidget):
         """True if the current tray activation is the tail of the same outside
         click that just auto-closed this popup.
 
-        On Windows/Linux the Qt.Popup grabs the mouse, so clicking the tray
+        On Windows/X11 the Qt.Popup grabs the mouse, so clicking the tray
         icon while open auto-closes the popup on the press; the same click's
         release then reaches the tray and emits activated(Trigger). Without
         this guard the toggle would reopen the popup forever.
@@ -526,6 +581,16 @@ class TrayPopup(QWidget):
         ):
             return True
         return super().eventFilter(watched, event)
+
+    def event(self, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.WindowDeactivate
+            and self._wayland
+            and self.isVisible()
+            and not self._child_popup_open()
+        ):
+            self.hide()
+        return super().event(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:

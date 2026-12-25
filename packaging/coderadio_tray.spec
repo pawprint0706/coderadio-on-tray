@@ -33,6 +33,7 @@ a = Analysis(
     datas=[
         (str(ICON_SOURCE_DIR / "fcc_primary_small.png"), "coderadio_tray/resources/icons/source"),
         (str(ICON_SOURCE_DIR / "fcc_primary_small.svg"), "coderadio_tray/resources/icons/source"),
+        (str(ICON_SOURCE_DIR.parent / "checkbox-check.svg"), "coderadio_tray/resources/icons"),
     ],
     hiddenimports=[
         "coderadio_tray",
